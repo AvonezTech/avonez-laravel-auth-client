@@ -50,7 +50,8 @@ class Organization extends Model
             ->using($organizationUserModel)
             ->withPivot([
                 'branch_id',
-                'designation'
+                'designation',
+                'is_organization_admin',
             ]);
     }
 

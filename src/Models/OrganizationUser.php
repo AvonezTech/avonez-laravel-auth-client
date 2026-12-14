@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\Pivot;
 class OrganizationUser extends Pivot
 {
     use HasTimestamps;
-    
+
     public $incrementing = true;
 
 
@@ -18,7 +18,15 @@ class OrganizationUser extends Pivot
         'branch_id',
         'user_id',
         'designation',
+        'is_organization_admin',
     ];
+
+    protected function casts(): array
+    {
+        return [
+            'is_organization_admin' => 'boolean',
+        ];
+    }
 
     // Relationships
 
