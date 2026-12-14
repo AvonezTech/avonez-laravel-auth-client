@@ -215,6 +215,7 @@ class AuthenticationController extends Controller
                     'branch_id' => $organizationUserData['branch_id'],
                     'user_id' => $organizationUserData['user_id'],
                     'designation' => $organizationUserData['designation'] ?? null,
+                    'is_organization_admin' => $organizationUserData['is_organization_admin'] ?? null,
                     'created_at' => $organizationUserData['created_at'],
                     'updated_at' => $organizationUserData['updated_at'],
                 ];
@@ -223,7 +224,7 @@ class AuthenticationController extends Controller
         $organizationUserModelClass::upsert(
             $organizationUserData,
             ['organization_id', 'branch_id', 'user_id'],
-            ['designation', 'created_at', 'updated_at']
+            ['is_organization_admin', 'designation', 'created_at', 'updated_at']
         );
     }
 
