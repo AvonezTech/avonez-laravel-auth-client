@@ -62,6 +62,8 @@ The default scope is `user:read organizations:read`. The package uses the config
 
 The OAuth server must provide `/oauth/authorize`, `/oauth/token`, and `/api/user`. When the access token includes the `organizations:read` scope, the package also requests `/api/organizations` and synchronizes organizations, branches, and user memberships.
 
+The auth server identifies organizations, branches, and users by its own IDs. The package stores those as `avonez_id` and resolves each membership to the matching local `id`, so local IDs never have to agree with Avonez IDs. A membership is skipped when its organization or its user has no local record yet.
+
 ## User model and database
 
 By default, the package authenticates users using `AvonezAuthClient\Models\User`, which uses the application's `users` table. Configure the application's `users` auth provider to use the same model configured as `user-model` so Laravel can restore the authenticated user from the session:
@@ -78,7 +80,11 @@ By default, the package authenticates users using `AvonezAuthClient\Models\User`
 
 The package migrations are loaded automatically. Review them before running them, especially if your application already has user data: the user migration assumes a `users` table exists, adds Avonez identity and token columns, makes `email` nullable, and drops `password`, `remember_token`, and `email_verified_at`. Its rollback does not restore those dropped columns. Back up your database and adapt or publish the migrations if those changes do not suit your application.
 
-The `organizations` table is created only when the configured scope contains `organization`, so keep the default organization scope (or another scope containing `organization`) configured before running migrations. The package also creates the `branches` table and the `organization_user` pivot table. Organization records include their Avonez ID, name, slug, type, status, contact details, website, and metadata. Branch records belong to organizations and include their Avonez ID, name, slug, address, status, contact details, and metadata. Memberships can include a branch and designation.
+The `organizations` table is created only when the configured scope contains `organization`, so keep the default organization scope (or another scope containing `organization`) configured before running migrations. The package also creates the `branches` table and the `organization_user` pivot table. Organization records include their Avonez ID, name, slug, type, status, contact details, website, and metadata. Branch records belong to organizations and include their Avonez ID, name, slug, address, status, contact details, and metadata. Memberships can include a branch, a designation, and an `is_organization_admin` flag.
+
+A membership migration removes duplicate `organization_user` rows left by earlier versions, keeping the oldest row of each organization, branch, and user grouping. Review it if your application references pivot rows by their `id`.
+
+Versions before this fix stored the Avonez user ID in `organization_user.user_id`. Each affected user's next sign-in writes the correct membership, but the earlier row remains and points at whichever local user holds that `id`. The package cannot repair those rows automatically, because a stored `user_id` that is valid locally cannot be told apart from an Avonez ID. Audit `organization_user` against each user's `avonez_id` after upgrading and remove the rows that do not belong.
 
 The `User` model exposes `organizations()` and `branches()` relationships, and the `Organization` model exposes `branches()` and `users()` relationships. Access and refresh tokens are stored on the user record and hidden from its serialized attributes; user and organization metadata are cast to arrays.
 

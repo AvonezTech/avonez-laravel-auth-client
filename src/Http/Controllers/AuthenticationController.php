@@ -104,6 +104,7 @@ class AuthenticationController extends Controller
     {
         $allowPersonalOrganization = config('avonez-auth-client.allow-personal-organization', true);
 
+        $userModelClass = config('avonez-auth-client.user-model', User::class);
         $organizationModelClass = config('avonez-auth-client.organization-model', Organization::class);
         $branchModelClass = config('avonez-auth-client.branch-model', Branch::class);
         $organizationUserModelClass = config('avonez-auth-client.organization-user-model', OrganizationUser::class);
@@ -112,7 +113,7 @@ class AuthenticationController extends Controller
 
         $scopes = $this->scopesFromJwt($accessToken);
 
-        $canReadOrganization = array_search('organizations:read', $scopes);
+        $canReadOrganization = in_array('organizations:read', $scopes, true);
 
         if (!$canReadOrganization) {
             return;
@@ -199,33 +200,53 @@ class AuthenticationController extends Controller
         )
             ->get();
 
-        $organizationUserData = collect($oauthOrganizationUserData)
-            ->map(function ($organizationUserData) use ($organizations, $branches) {
-                $organizationUserData['organization_id'] = $organizations->where('avonez_id', $organizationUserData['organization_id'])
-                    ->first()
-                    ?->id;
-                $organizationUserData['branch_id'] = $branches->where('avonez_id', $organizationUserData['branch_id'])
-                    ->first()
-                    ?->id;
-                $organizationUserData['created_at'] = now()->toDateTimeString();
-                $organizationUserData['updated_at'] = now()->toDateTimeString();
-                unset($organizationUserData['id']);
-                return [
-                    'organization_id' => $organizationUserData['organization_id'],
-                    'branch_id' => $organizationUserData['branch_id'],
-                    'user_id' => $organizationUserData['user_id'],
-                    'designation' => $organizationUserData['designation'] ?? null,
-                    'is_organization_admin' => $organizationUserData['is_organization_admin'] ?? null,
-                    'created_at' => $organizationUserData['created_at'],
-                    'updated_at' => $organizationUserData['updated_at'],
-                ];
-            })->toArray();
+        $users = $userModelClass::whereIn(
+            'avonez_id',
+            collect($oauthOrganizationUserData)
+                ->pluck('user_id')
+                ->filter()
+                ->unique()
+                ->values()
+                ->toArray(),
+        )
+            ->get();
 
-        $organizationUserModelClass::upsert(
-            $organizationUserData,
-            ['organization_id', 'branch_id', 'user_id'],
-            ['is_organization_admin', 'designation', 'created_at', 'updated_at']
-        );
+        foreach ($oauthOrganizationUserData as $organizationUserData) {
+            $organizationId = $organizations->where('avonez_id', $organizationUserData['organization_id'] ?? null)
+                ->first()
+                ?->id;
+
+            $userId = $users->where('avonez_id', $organizationUserData['user_id'] ?? null)
+                ->first()
+                ?->id;
+
+            // The auth server sends its own identifiers. A membership whose
+            // organization or user has no local counterpart cannot be stored.
+            if (is_null($organizationId) || is_null($userId)) {
+                continue;
+            }
+
+            $branchId = is_null($organizationUserData['branch_id'] ?? null)
+                ? null
+                : $branches->where('avonez_id', $organizationUserData['branch_id'])
+                    ->first()
+                    ?->id;
+
+            // Matched one row at a time rather than upserted: the unique index
+            // covering a nullable branch_id never matches an organization wide
+            // membership, so upserting inserts a duplicate on every login.
+            $organizationUserModelClass::updateOrCreate(
+                [
+                    'organization_id' => $organizationId,
+                    'branch_id' => $branchId,
+                    'user_id' => $userId,
+                ],
+                [
+                    'designation' => $organizationUserData['designation'] ?? '',
+                    'is_organization_admin' => (bool) ($organizationUserData['is_organization_admin'] ?? false),
+                ],
+            );
+        }
     }
 
     private function passportUrl(string $path): string
