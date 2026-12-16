@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace AvonezAuthClient;
 
-use AvonezAuthClient\Console\Commands\AvonezAuthClientCommand;
+use AvonezAuthClient\Console\Commands\SyncOrganizationsCommand;
+use AvonezAuthClient\Http\AvonezServer;
+use AvonezAuthClient\Support\ConfiguredModels;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\ServiceProvider;
-use League\Uri\Builder;
 
 class AvonezAuthClientServiceProvider extends ServiceProvider
 {
@@ -16,9 +17,11 @@ class AvonezAuthClientServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        $this->mergeConfigFrom(__DIR__ . '/../config/avonez-auth-client.php', 'avonez-auth-client');
+        $this->mergeConfigFrom(__DIR__.'/../config/avonez-auth-client.php', 'avonez-auth-client');
 
+        $this->app->singleton(AvonezServer::class);
         $this->app->singleton(AvonezAuthClient::class);
+        $this->app->singleton(OrganizationSync::class);
     }
 
     /**
@@ -26,39 +29,40 @@ class AvonezAuthClientServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        $this->loadRoutesFrom(__DIR__ . '/../routes/avonez-auth-client.php');
+        $this->loadRoutesFrom(__DIR__.'/../routes/avonez-auth-client.php');
 
-        // $this->loadViewsFrom(__DIR__ . '/../resources/views', 'avonez-auth-client');
+        $this->loadViewsFrom(__DIR__.'/../resources/views', 'avonez-auth-client');
 
-        $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
         if (! $this->app->runningInConsole()) {
             return;
         }
 
         $this->publishes([
-            __DIR__ . '/../config/avonez-auth-client.php' => config_path('avonez-auth-client.php'),
+            __DIR__.'/../config/avonez-auth-client.php' => config_path('avonez-auth-client.php'),
         ], ['avonez-auth-client', 'avonez-auth-client-config']);
 
-        // $this->publishes([
-        //     __DIR__ . '/../resources/views' => resource_path('views/vendor/avonez-auth-client'),
-        // ], ['avonez-auth-client', 'avonez-auth-client-views']);
+        $this->publishes([
+            __DIR__.'/../resources/views' => resource_path('views/vendor/avonez-auth-client'),
+        ], ['avonez-auth-client', 'avonez-auth-client-views']);
 
         // $this->publishes([
         //     __DIR__ . '/../public' => public_path('vendor/avonez-auth-client'),
         // ], ['avonez-auth-client', 'avonez-auth-client-assets']);
 
         $this->publishesMigrations([
-            __DIR__ . '/../database/migrations' => database_path('migrations'),
+            __DIR__.'/../database/migrations' => database_path('migrations'),
         ], ['avonez-auth-client', 'avonez-auth-client-migrations']);
 
-        // $this->commands([
-        //     AvonezAuthClientCommand::class,
-        // ]);
+        $this->commands([
+            SyncOrganizationsCommand::class,
+        ]);
 
         Blueprint::macro('belongsToOrganization', function (bool $nullable = false) {
-            $organizationModel = config('avonez-auth-client.organization-model');
+            $organizationModel = ConfiguredModels::organization();
             $column = $this->foreignIdFor($organizationModel, 'organization_id');
+
             if ($nullable) {
                 $column->nullable()
                     ->constrained()
@@ -70,8 +74,9 @@ class AvonezAuthClientServiceProvider extends ServiceProvider
         });
 
         Blueprint::macro('belongsToUser', function (bool $nullable = false) {
-            $userModel = config('avonez-auth-client.user-model');
+            $userModel = ConfiguredModels::user();
             $column = $this->foreignIdFor($userModel, 'user_id');
+
             if ($nullable) {
                 $column->nullable()
                     ->constrained()
@@ -83,8 +88,9 @@ class AvonezAuthClientServiceProvider extends ServiceProvider
         });
 
         Blueprint::macro('belongsToBranch', function (bool $nullable = false) {
-            $branchModel = config('avonez-auth-client.branch-model');
+            $branchModel = ConfiguredModels::branch();
             $column = $this->foreignIdFor($branchModel, 'branch_id');
+
             if ($nullable) {
                 $column->nullable()
                     ->constrained()

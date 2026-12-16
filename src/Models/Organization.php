@@ -4,6 +4,7 @@ namespace AvonezAuthClient\Models;
 
 use AvonezAuthClient\Enums\OrganizationStatus;
 use AvonezAuthClient\Enums\OrganizationType;
+use AvonezAuthClient\Support\ConfiguredModels;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -35,19 +36,21 @@ class Organization extends Model
 
     // Relationships
 
+    /**
+     * @return HasMany<Branch, $this>
+     */
     public function branches(): HasMany
     {
-        $branchModel = config('avonez-auth-client.branch-model', Branch::class);
-        return $this->hasMany($branchModel);
+        return $this->hasMany(ConfiguredModels::branch());
     }
 
+    /**
+     * @return BelongsToMany<User, $this, OrganizationUser>
+     */
     public function users(): BelongsToMany
     {
-        $userModel = config('avonez-auth-client.user-model', User::class);
-        $organizationUserModel = config('avonez-auth-client.organization-user-model', OrganizationUser::class);
-
-        return $this->belongsToMany($userModel, 'organization_user', 'organization_id', 'user_id')
-            ->using($organizationUserModel)
+        return $this->belongsToMany(ConfiguredModels::user(), 'organization_user', 'organization_id', 'user_id')
+            ->using(ConfiguredModels::organizationUser())
             ->withPivot([
                 'branch_id',
                 'designation',
@@ -55,10 +58,11 @@ class Organization extends Model
             ]);
     }
 
+    /**
+     * @return HasMany<OrganizationUser, $this>
+     */
     public function organizationUsers(): HasMany
     {
-        $organizationUserModel = config('avonez-auth-client.organization-user-model', OrganizationUser::class);
-    
-        return $this->hasMany($organizationUserModel);
+        return $this->hasMany(ConfiguredModels::organizationUser());
     }
 }

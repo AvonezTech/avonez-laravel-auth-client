@@ -2,16 +2,13 @@
 
 namespace AvonezAuthClient\Enums;
 
-
-use Illuminate\Contracts\Support\Htmlable;
-
 enum OrganizationStatus: string
 {
     case ACTIVE = 'active';
     case SUSPENDED = 'suspended';
     case PENDING = 'pending';
 
-    public function getLabel(): string|Htmlable|null
+    public function getLabel(): string
     {
         return match ($this) {
             self::ACTIVE => 'Active',
@@ -20,7 +17,7 @@ enum OrganizationStatus: string
         };
     }
 
-    public function getColor(): string|array|null
+    public function getColor(): string
     {
         return match ($this) {
             self::ACTIVE => 'success',
@@ -29,7 +26,7 @@ enum OrganizationStatus: string
         };
     }
 
-    public function getIcon(): string|null
+    public function getIcon(): string
     {
         return match ($this) {
             self::ACTIVE => 'heroicon-o-check-circle',

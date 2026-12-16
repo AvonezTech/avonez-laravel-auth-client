@@ -14,7 +14,7 @@ return new class extends Migration
         Schema::create('branches', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('avonez_id')
-                    ->unique();
+                ->unique();
             $table->foreignId('organization_id')
                 ->constrained()
                 ->cascadeOnDelete();
@@ -34,7 +34,8 @@ return new class extends Migration
                 ->nullable()
                 ->constrained()
                 ->nullOnDelete();
-            if (!Schema::hasIndex('organization_user', ['organization_id', 'branch_id', 'user_id'], 'unique')) {
+
+            if (! Schema::hasIndex('organization_user', ['organization_id', 'branch_id', 'user_id'], 'unique')) {
                 $table->unique(['organization_id', 'branch_id', 'user_id']);
             }
         });

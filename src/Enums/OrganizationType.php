@@ -2,16 +2,14 @@
 
 namespace AvonezAuthClient\Enums;
 
-use Illuminate\Contracts\Support\Htmlable;
-
-enum OrganizationType: string // implements HasColor, HasIcon, HasLabel
+enum OrganizationType: string
 {
     case THIRD_PARTY = 'third_party';
     case FIRST_PARTY = 'first_party';
     case INTERNAL = 'internal';
     case PERSONAL = 'personal';
 
-    public function getLabel(): string|Htmlable|null
+    public function getLabel(): string
     {
         return match ($this) {
             self::THIRD_PARTY => 'Third Party',
@@ -21,7 +19,7 @@ enum OrganizationType: string // implements HasColor, HasIcon, HasLabel
         };
     }
 
-    public function getColor(): string|array|null
+    public function getColor(): string
     {
         return match ($this) {
             self::THIRD_PARTY => 'info',
@@ -31,7 +29,7 @@ enum OrganizationType: string // implements HasColor, HasIcon, HasLabel
         };
     }
 
-    public function getIcon(): string|null
+    public function getIcon(): string
     {
         return match ($this) {
             self::THIRD_PARTY => 'heroicon-o-globe-alt',

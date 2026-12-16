@@ -1,98 +1,153 @@
 <?php
 
+declare(strict_types=1);
+
 namespace AvonezAuthClient\Http\Controllers;
 
-use AvonezAuthClient\Enums\OrganizationType;
-use AvonezAuthClient\Models\Branch;
-use AvonezAuthClient\Models\Organization;
-use AvonezAuthClient\Models\OrganizationUser;
+use AvonezAuthClient\AvonezAuthClient;
+use AvonezAuthClient\Exceptions\AvonezAccessDeniedException;
+use AvonezAuthClient\Exceptions\AvonezException;
+use AvonezAuthClient\Exceptions\AvonezInvalidScopeException;
+use AvonezAuthClient\Http\AvonezServer;
 use AvonezAuthClient\Models\User;
+use AvonezAuthClient\OrganizationSync;
+use AvonezAuthClient\Support\ConfiguredModels;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class AuthenticationController extends Controller
 {
+    public function __construct(
+        private readonly AvonezServer $server,
+        private readonly AvonezAuthClient $client,
+        private readonly OrganizationSync $organizationSync,
+    ) {}
+
     public function login(Request $request): RedirectResponse
     {
         $state = Str::random(40);
 
         $request->session()->put('oauth_state', $state);
 
-        $query = http_build_query([
+        $scope = (string) config('avonez-auth-client.scope');
+
+        $query = http_build_query(array_filter([
             'client_id' => config('avonez-auth-client.client_id'),
             'redirect_uri' => config('avonez-auth-client.redirect'),
             'response_type' => 'code',
-            'scope' => config('avonez-auth-client.scope'),
+            // Naming no scope asks the server for exactly what this client was
+            // granted, which is why an empty AVONEZ_AUTH_SCOPE is allowed: the
+            // parameter is then left off rather than sent empty.
+            'scope' => $scope === '' ? null : $scope,
             'state' => $state,
-        ]);
+        ], fn (mixed $value): bool => $value !== null));
 
-        return redirect($this->passportUrl('/oauth/authorize') . '?' . $query);
+        return redirect($this->server->url('/oauth/authorize').'?'.$query);
     }
 
-    public function redirect(Request $request): RedirectResponse
+    /**
+     * Handle the callback from Avonez.
+     *
+     * Note what does *not* arrive here. When the client's access rule forbids
+     * the person, Avonez stops at its own 403 page and never redirects, so
+     * there is no `error` parameter to read and this method is not reached at
+     * all. Everything below concerns failures that happen after a code was
+     * issued.
+     */
+    public function redirect(Request $request): RedirectResponse|Response
     {
-        $userModelClass = config('avonez-auth-client.user-model', User::class);
-
-        abort_if(
-            $request->has('error'),
-            403,
-            $request->input('error_description', 'Authorization denied.')
-        );
+        // Not the access rule: Avonez stops at its own page for that and never
+        // redirects. What arrives here is an ordinary OAuth error, such as the
+        // person declining at the consent screen.
+        if ($request->has('error')) {
+            return $this->failed(
+                'authorization-denied',
+                (string) $request->input('error_description', 'Authorization denied.'),
+            );
+        }
 
         $expectedState = $request->session()->pull('oauth_state');
 
         abort_unless(
-            $expectedState !== null && hash_equals($expectedState, (string) $request->input('state')),
+            $expectedState !== null && hash_equals((string) $expectedState, (string) $request->input('state')),
             419,
-            'Invalid OAuth state.'
+            'Invalid OAuth state.',
         );
 
-        $token = Http::asForm()
-            ->post($this->passportUrl('/oauth/token'), [
-                'grant_type' => 'authorization_code',
-                'client_id' => config('avonez-auth-client.client_id'),
-                'client_secret' => config('avonez-auth-client.client_secret'),
-                'redirect_uri' => config('avonez-auth-client.redirect'),
-                'code' => $request->input('code'),
-            ])
-            ->throw()
-            ->json();
+        try {
+            return $this->signIn($request);
+        } catch (AvonezException $exception) {
+            report($exception);
 
+            return $this->failed($exception->reason(), $exception->getMessage(), $exception);
+        }
+    }
 
-        $user = Http::withToken($token['access_token'])
-            ->acceptJson()
-            ->get($this->passportUrl('/api/user'))
-            ->throw()
-            ->json();
+    /**
+     * @throws AvonezException
+     */
+    private function signIn(Request $request): RedirectResponse|Response
+    {
+        // A configured user model must extend the package's own, which is
+        // what makes it an Authenticatable the package can log in.
+        $userModelClass = ConfiguredModels::user();
 
-        $oauthUser = $user['data'];
+        $token = $this->server->token([
+            'grant_type' => 'authorization_code',
+            'client_id' => (string) config('avonez-auth-client.client_id'),
+            'client_secret' => (string) config('avonez-auth-client.client_secret'),
+            'redirect_uri' => (string) config('avonez-auth-client.redirect'),
+            'code' => (string) $request->input('code'),
+        ]);
 
-        $allowRegistration = config('avonez-auth-client.allow-registration', true);
+        $accessToken = is_string($token['access_token'] ?? null) ? $token['access_token'] : '';
+        $scopes = $this->server->grantedScopes($token);
 
-        $registeredUser = $userModelClass::where('mobile_number', $oauthUser['mobile_number'])->first();
+        $profile = $this->server->get($accessToken, $this->server->url('/api/user'));
 
-        if (!$registeredUser && !$allowRegistration) {
-            abort(403, 'Registration is not allowed.');
+        $oauthUser = is_array($profile['data'] ?? null) ? $profile['data'] : [];
+
+        $registeredUser = $userModelClass::query()
+            ->where('mobile_number', $oauthUser['mobile_number'] ?? null)
+            ->first();
+
+        if ($registeredUser === null && ! config('avonez-auth-client.allow-registration', true)) {
+            return $this->failed(
+                'registration-closed',
+                'This application is not accepting new accounts.',
+            );
         }
 
-        $user = $userModelClass::updateOrCreate(
-            ['mobile_number' => $oauthUser['mobile_number']],
-            [
-                'avonez_id' => $oauthUser['id'],
-                'name' => $oauthUser['name'],
-                'email' => $oauthUser['email'],
-                'mobile_number_verified' => $oauthUser['mobile_number_verified'],
-                'email_verified' => $oauthUser['email_verified'],
-                'access_token' => $token['access_token'],
-                'refresh_token' => $token['refresh_token'],
-                'meta' => $oauthUser['meta'] ?? [],
-            ]
-        );
+        // The account and its memberships are written together. The
+        // organization sync is a second call to Avonez and can fail on its
+        // own -- a withdrawn account, a scope the client was not granted, a
+        // server hiccup -- and before this it failed *after* the user row and
+        // its tokens were committed, leaving a local account with stored
+        // tokens that had never been logged in. Either both land or neither
+        // does. Signing in happens after the commit, so a rolled back
+        // provisioning can never leave a session pointing at a row that no
+        // longer exists.
+        $user = DB::transaction(function () use ($userModelClass, $oauthUser, $token, $scopes): User {
+            $user = $userModelClass::query()->updateOrCreate(
+                ['mobile_number' => $oauthUser['mobile_number'] ?? null],
+                array_merge([
+                    'avonez_id' => $oauthUser['id'] ?? null,
+                    'name' => $oauthUser['name'] ?? null,
+                    'email' => $oauthUser['email'] ?? null,
+                    'mobile_number_verified' => $oauthUser['mobile_number_verified'] ?? false,
+                    'email_verified' => $oauthUser['email_verified'] ?? false,
+                    'meta' => $oauthUser['meta'] ?? [],
+                ], $this->client->tokenAttributes($token)),
+            );
 
-        $this->handleOrganization($user);
+            $this->organizationSync->forUser($user, $scopes);
+
+            return $user;
+        });
 
         Auth::login($user);
         $request->session()->regenerate();
@@ -100,173 +155,58 @@ class AuthenticationController extends Controller
         return redirect()->intended('/');
     }
 
-    private function handleOrganization(User $user): void
+    /**
+     * Render the sign-in failure page.
+     *
+     * Every one of these used to surface as an unstyled 500 or a bare
+     * `abort()` string, which told the person nothing and told whoever
+     * configured the client even less.
+     */
+    private function failed(string $reason, string $message, ?AvonezException $exception = null): Response
     {
-        $allowPersonalOrganization = config('avonez-auth-client.allow-personal-organization', true);
-
-        $userModelClass = config('avonez-auth-client.user-model', User::class);
-        $organizationModelClass = config('avonez-auth-client.organization-model', Organization::class);
-        $branchModelClass = config('avonez-auth-client.branch-model', Branch::class);
-        $organizationUserModelClass = config('avonez-auth-client.organization-user-model', OrganizationUser::class);
-
-        $accessToken = $user->access_token;
-
-        $scopes = $this->scopesFromJwt($accessToken);
-
-        $canReadOrganization = in_array('organizations:read', $scopes, true);
-
-        if (!$canReadOrganization) {
-            return;
+        if ($exception instanceof AvonezAccessDeniedException) {
+            $this->signOut();
         }
 
-        $organizations = Http::withToken($accessToken)
-            ->acceptJson()
-            ->get($this->passportUrl('/api/organizations'))
-            ->throw()
-            ->json();
+        $status = match ($reason) {
+            'access-withdrawn', 'registration-closed', 'authorization-denied' => 403,
+            'scope-not-granted', 'unauthorized-client' => 500,
+            default => 502,
+        };
 
-        $rawOauthOrganizationUserData = $organizations['data'];
-
-        $oauthOrganizationUserData = collect($rawOauthOrganizationUserData)
-            ->filter(function ($organizationUser) use ($allowPersonalOrganization) {
-                if ($allowPersonalOrganization) {
-                    return true;
-                }
-
-                $organizationType = $organizationUser['organization']['type'];
-                $isPersonalOrganization = $organizationType === OrganizationType::PERSONAL->value;
-
-                return !$isPersonalOrganization;
-            });
-
-        $organizationsData = collect($oauthOrganizationUserData)
-            ->map(function ($organizationUser) {
-                $organization =  $organizationUser['organization'];
-                $organization['avonez_id'] = $organization['id'];
-                unset($organization['id']);
-                $organization['metadata'] = json_encode($organization['metadata'] ?? []);
-                $organization['created_at'] = now()->toDateTimeString();
-                $organization['updated_at'] = now()->toDateTimeString();
-                return $organization;
-            })
-            ->unique('avonez_id')
-            ->toArray();
-
-        $organizationModelClass::upsert(
-            $organizationsData,
-            ['avonez_id'],
-            ['name', 'slug', 'type', 'status', 'email', 'phone', 'website', 'metadata', 'created_at', 'updated_at']
-        );
-
-        $organizations = $organizationModelClass::whereIn(
-            'avonez_id',
-            collect($organizationsData)
-                ->pluck('avonez_id')
-                ->toArray()
-        )
-            ->get();
-
-        $branchesData = collect($oauthOrganizationUserData)
-            ->map(function ($organizationUser) use ($organizations) {
-                $branch = $organizationUser['branch'];
-                if (is_null($branch)) {
-                    return null;
-                }
-                $branch['avonez_id'] = $branch['id'];
-                $branch['organization_id'] = $organizations->where('avonez_id', $branch['organization_id'])
-                    ->first()
-                    ?->id;
-                $branch['metadata'] = json_encode($branch['metadata'] ?? []);
-                $branch['created_at'] = now()->toDateTimeString();
-                $branch['updated_at'] = now()->toDateTimeString();
-                unset($branch['id']);
-                return $branch;
-            })
-            ->filter()
-            ->unique('avonez_id')
-            ->toArray();
-
-        $branchModelClass::upsert(
-            $branchesData,
-            ['avonez_id'],
-            ['organization_id', 'name', 'slug', 'address', 'status', 'email', 'phone', 'metadata', 'created_at', 'updated_at']
-        );
-
-        $branches = $branchModelClass::whereIn(
-            'avonez_id',
-            collect($branchesData)
-                ->pluck('avonez_id')
-                ->toArray()
-        )
-            ->get();
-
-        $users = $userModelClass::whereIn(
-            'avonez_id',
-            collect($oauthOrganizationUserData)
-                ->pluck('user_id')
-                ->filter()
-                ->unique()
-                ->values()
-                ->toArray(),
-        )
-            ->get();
-
-        foreach ($oauthOrganizationUserData as $organizationUserData) {
-            $organizationId = $organizations->where('avonez_id', $organizationUserData['organization_id'] ?? null)
-                ->first()
-                ?->id;
-
-            $userId = $users->where('avonez_id', $organizationUserData['user_id'] ?? null)
-                ->first()
-                ?->id;
-
-            // The auth server sends its own identifiers. A membership whose
-            // organization or user has no local counterpart cannot be stored.
-            if (is_null($organizationId) || is_null($userId)) {
-                continue;
-            }
-
-            $branchId = is_null($organizationUserData['branch_id'] ?? null)
-                ? null
-                : $branches->where('avonez_id', $organizationUserData['branch_id'])
-                    ->first()
-                    ?->id;
-
-            // Matched one row at a time rather than upserted: the unique index
-            // covering a nullable branch_id never matches an organization wide
-            // membership, so upserting inserts a duplicate on every login.
-            $organizationUserModelClass::updateOrCreate(
-                [
-                    'organization_id' => $organizationId,
-                    'branch_id' => $branchId,
-                    'user_id' => $userId,
-                ],
-                [
-                    'designation' => $organizationUserData['designation'] ?? '',
-                    'is_organization_admin' => (bool) ($organizationUserData['is_organization_admin'] ?? false),
-                ],
-            );
-        }
-    }
-
-    private function passportUrl(string $path): string
-    {
-        return rtrim((string) config('avonez-auth-client.host'), '/') . '/' . ltrim($path, '/');
+        return response()->view('avonez-auth-client::sign-in-failed', [
+            'reason' => $reason,
+            'message' => $message,
+            'application' => (string) config('app.name', 'this application'),
+            'scope' => $exception instanceof AvonezInvalidScopeException ? $exception->scope : null,
+        ], $status);
     }
 
     /**
-     * @return array<int, string>
+     * Sign the person out locally and discard their Avonez tokens.
+     *
+     * The stored access token is still unexpired and still cryptographically
+     * valid; it is the client's access rule that changed, and the rule is
+     * checked on every request. Keeping the tokens would only produce another
+     * refusal on the next call, so they go.
      */
-    private function scopesFromJwt(string $jwt): array
+    private function signOut(): void
     {
-        $parts = explode('.', $jwt);
+        $userModelClass = ConfiguredModels::user();
 
-        if (count($parts) < 2) {
-            return [];
+        $id = Auth::id();
+
+        if ($id !== null) {
+            $userModelClass::query()->whereKey($id)->first()?->clearAvonezTokens();
+
+            Auth::logout();
         }
 
-        $payload = json_decode(base64_decode(strtr($parts[1], '-_', '+/')), true);
+        $request = request();
 
-        return is_array($payload['scopes'] ?? null) ? $payload['scopes'] : [];
+        if ($request->hasSession()) {
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+        }
     }
 }

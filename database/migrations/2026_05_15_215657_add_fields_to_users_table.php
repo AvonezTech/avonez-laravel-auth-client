@@ -11,12 +11,13 @@ return new class extends Migration
      */
     public function up(): void
     {
+        // Column order is not controlled here: Laravel offers after() and
+        // first(), but has no before(), so the added columns are appended.
         Schema::table('users', function (Blueprint $table) {
             $table->unsignedBigInteger('avonez_id')
                 ->unique()
                 ->after('id');
-            $table->string('mobile_number')
-                ->before('email');
+            $table->string('mobile_number');
 
             $table->text('access_token');
             $table->text('refresh_token');
@@ -29,7 +30,6 @@ return new class extends Migration
                 ->after('email_verified_at')
                 ->default(false);
             $table->boolean('mobile_number_verified')
-                ->before('email_verified')
                 ->default(false);
 
             $table->dropColumn('password');
