@@ -6,3 +6,10 @@ parameters:
         - database
         - routes
     tmpDir: build/phpstan
+
+    # The package ships its own config file rather than living inside an
+    # application, so larastan is told where this project's config directory is.
+    # Without it the env() calls in config/avonez-auth-client.php are reported
+    # as being outside the config directory.
+    configDirectories:
+        - config

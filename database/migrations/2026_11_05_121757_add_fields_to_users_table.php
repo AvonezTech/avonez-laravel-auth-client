@@ -14,9 +14,7 @@ return new class extends Migration
         Schema::table('users', function (Blueprint $table) {
             $table->string('mobile_number')
                 ->unique()
-                ->change()
-                ->before('email');
-
+                ->change();
         });
     }
 

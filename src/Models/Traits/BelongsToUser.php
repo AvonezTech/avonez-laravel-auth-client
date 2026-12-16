@@ -2,16 +2,28 @@
 
 namespace AvonezAuthClient\Models\Traits;
 
+use AvonezAuthClient\Models\User;
+use AvonezAuthClient\Support\ConfiguredModels;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+/**
+ * Adds a `user_id` relationship to a model in the host application.
+ *
+ * @phpstan-require-extends Model
+ */
 trait BelongsToUser
 {
-    public function initializeBelongsToUser()
+    public function initializeBelongsToUser(): void
     {
         $this->fillable[] = 'user_id';
     }
 
-    public function user()
+    /**
+     * @return BelongsTo<User, $this>
+     */
+    public function user(): BelongsTo
     {
-        $userModel = config('avonez-auth-client.user-model');
-        return $this->belongsTo($userModel, 'user_id');
+        return $this->belongsTo(ConfiguredModels::user(), 'user_id');
     }
 }

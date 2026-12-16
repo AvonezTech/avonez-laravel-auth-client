@@ -3,13 +3,25 @@
 namespace AvonezAuthClient\Models;
 
 use AvonezAuthClient\Enums\OrganizationStatus;
+use AvonezAuthClient\Support\ConfiguredModels;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
 use Override;
 
+/**
+ * @property int $id
+ * @property int|null $avonez_id
+ * @property int $organization_id
+ * @property string $name
+ * @property string $slug
+ * @property string|null $address
+ * @property OrganizationStatus|null $status
+ * @property string|null $email
+ * @property string|null $phone
+ * @property array<string, mixed>|null $metadata
+ */
 class Branch extends Model
 {
     protected $fillable = [
@@ -36,43 +48,43 @@ class Branch extends Model
     #[Override]
     protected static function booted(): void
     {
-        static::creating(function (Branch $branch) {
+        static::creating(function (self $branch): void {
             if (! $branch->slug) {
                 $branch->slug = static::createSlug($branch->name);
             }
+
             if (! $branch->metadata) {
                 $branch->metadata = [];
             }
         });
     }
+
     public static function createSlug(string $name): string
     {
-        $base = Str::slug($name);
-        $candidate = $base;
-        $candidate .= '-' . Str::random(10);
-        return $candidate;
+        return Str::slug($name).'-'.Str::random(10);
     }
 
     // Relationships
 
+    /**
+     * @return BelongsToMany<User, $this, OrganizationUser>
+     */
     public function users(): BelongsToMany
     {
-        $userModel = config('avonez-auth-client.user-model', User::class);
-        $organizationUserModel = config('avonez-auth-client.organization-user-model', OrganizationUser::class);
-        
-        return $this->belongsToMany($userModel, 'organization_user', 'branch_id', 'user_id')
-            ->using($organizationUserModel)
+        return $this->belongsToMany(ConfiguredModels::user(), 'organization_user', 'branch_id', 'user_id')
+            ->using(ConfiguredModels::organizationUser())
             ->withPivot([
                 'organization_id',
-                'designation'
+                'designation',
             ])
             ->withTimestamps();
     }
 
+    /**
+     * @return HasMany<OrganizationUser, $this>
+     */
     public function branchUsers(): HasMany
     {
-        $organizationUserModel = config('avonez-auth-client.organization-user-model', OrganizationUser::class);
-
-        return $this->hasMany($organizationUserModel, 'branch_id');
+        return $this->hasMany(ConfiguredModels::organizationUser(), 'branch_id');
     }
 }

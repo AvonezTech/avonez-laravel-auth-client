@@ -5,102 +5,12 @@ declare(strict_types=1);
 use AvonezAuthClient\Models\Organization;
 use AvonezAuthClient\Models\OrganizationUser;
 use AvonezAuthClient\Models\User;
-use AvonezAuthClient\Tests\TestCase;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Testing\TestResponse;
 use Orchestra\Testbench\Concerns\WithLaravelMigrations;
 
 uses(WithLaravelMigrations::class, RefreshDatabase::class);
-
-/**
- * Build an access token whose JWT payload carries the given scopes.
- *
- * @param  array<int, string>  $scopes
- */
-function avonezAccessToken(array $scopes): string
-{
-    $payload = rtrim(strtr(base64_encode((string) json_encode(['scopes' => $scopes])), '+/', '-_'), '=');
-
-    return 'header.'.$payload.'.signature';
-}
-
-/**
- * @return array<string, mixed>
- */
-function avonezOrganizationPayload(int $avonezId = 6): array
-{
-    return [
-        'id' => $avonezId,
-        'name' => 'Chandeshwori Resort',
-        'slug' => 'chandeshwori-resort',
-        'type' => 'third_party',
-        'status' => 'active',
-        'email' => 'resort@example.com',
-        'phone' => '9800000000',
-        'website' => 'https://example.com',
-        'metadata' => [],
-    ];
-}
-
-/**
- * @return array<string, mixed>
- */
-function avonezBranchPayload(int $avonezId = 6, int $organizationAvonezId = 6): array
-{
-    return [
-        'id' => $avonezId,
-        'organization_id' => $organizationAvonezId,
-        'name' => 'Main Branch',
-        'slug' => 'main-branch',
-        'address' => 'Kathmandu',
-        'status' => 'active',
-        'email' => 'branch@example.com',
-        'phone' => '9800000001',
-        'metadata' => [],
-    ];
-}
-
-/**
- * Fake the auth server for one OAuth round trip.
- *
- * @param  array<int, array<string, mixed>>  $memberships
- * @param  array<int, string>  $scopes
- */
-function fakeAvonezAuthServer(array $memberships, array $scopes = ['user:read', 'organizations:read']): void
-{
-    Http::fake([
-        'account.avonez.com/oauth/token' => Http::response([
-            'access_token' => avonezAccessToken($scopes),
-            'refresh_token' => 'refresh-token',
-        ]),
-        'account.avonez.com/api/user' => Http::response([
-            'data' => [
-                'id' => 6,
-                'name' => 'Resort Owner',
-                'email' => 'chandeshworiresort1@example.com',
-                'mobile_number' => '9811111111',
-                'mobile_number_verified' => true,
-                'email_verified' => true,
-                'meta' => [],
-            ],
-        ]),
-        'account.avonez.com/api/organizations' => Http::response([
-            'data' => $memberships,
-        ]),
-    ]);
-}
-
-/**
- * Drive the OAuth callback the way the auth server would.
- */
-function completeAvonezLogin(TestCase $test): TestResponse
-{
-    return $test
-        ->withSession(['oauth_state' => 'state-token'])
-        ->get('/auth?code=auth-code&state=state-token');
-}
 
 beforeEach(function () {
     // Offset the local auto-increment so a local id can never coincide with an
@@ -270,4 +180,123 @@ it('skips the organization sync without the organizations read scope', function 
         ->and(OrganizationUser::query()->count())->toBe(0);
 
     Http::assertNotSent(fn ($request) => str_contains($request->url(), '/api/organizations'));
+});
+
+it('deletes a membership that avonez no longer reports', function () {
+    $membership = fn (int $branchAvonezId): array => [
+        'id' => 29,
+        'user_id' => 6,
+        'organization_id' => 6,
+        'branch_id' => $branchAvonezId,
+        'designation' => 'Owner',
+        'is_organization_admin' => true,
+        'organization' => avonezOrganizationPayload(),
+        'branch' => avonezBranchPayload($branchAvonezId),
+    ];
+
+    // Avonez removes the person from the second branch between the two
+    // sign-ins. The local pivot row used to survive for ever, and any local
+    // authorization reading it kept granting access the server had revoked.
+    fakeAvonezAuthServerSequence([
+        [$membership(6), $membership(7)],
+        [$membership(6)],
+    ]);
+
+    completeAvonezLogin($this);
+
+    $user = User::query()->where('avonez_id', 6)->sole();
+
+    expect(OrganizationUser::query()->where('user_id', $user->id)->count())->toBe(2);
+
+    completeAvonezLogin($this);
+
+    $remaining = OrganizationUser::query()->where('user_id', $user->id)->get();
+
+    expect($remaining)->toHaveCount(1)
+        ->and($remaining->first()?->branch?->avonez_id)->toBe(6);
+});
+
+it('deletes every membership when avonez reports none', function () {
+    fakeAvonezAuthServerSequence([
+        [
+            [
+                'id' => 29,
+                'user_id' => 6,
+                'organization_id' => 6,
+                'branch_id' => 6,
+                'designation' => 'Owner',
+                'is_organization_admin' => true,
+                'organization' => avonezOrganizationPayload(),
+                'branch' => avonezBranchPayload(),
+            ],
+        ],
+        [],
+    ]);
+
+    completeAvonezLogin($this);
+
+    $user = User::query()->where('avonez_id', 6)->sole();
+
+    expect(OrganizationUser::query()->where('user_id', $user->id)->count())->toBe(1);
+
+    completeAvonezLogin($this);
+
+    expect(OrganizationUser::query()->where('user_id', $user->id)->count())->toBe(0);
+});
+
+it('leaves other accounts memberships alone', function () {
+    $other = User::query()->create([
+        'avonez_id' => 42,
+        'name' => 'Colleague',
+        'mobile_number' => '9800000042',
+        'email' => 'colleague@example.com',
+    ]);
+
+    // The signed-in account's second sync must not read the absence of a
+    // colleague's membership as its removal: the response describes other
+    // people only incidentally.
+    fakeAvonezAuthServerSequence([
+        [
+            [
+                'id' => 29,
+                'user_id' => 6,
+                'organization_id' => 6,
+                'branch_id' => 6,
+                'designation' => 'Owner',
+                'is_organization_admin' => true,
+                'organization' => avonezOrganizationPayload(),
+                'branch' => avonezBranchPayload(),
+            ],
+            [
+                'id' => 30,
+                'user_id' => 42,
+                'organization_id' => 6,
+                'branch_id' => 6,
+                'designation' => 'Staff',
+                'is_organization_admin' => false,
+                'organization' => avonezOrganizationPayload(),
+                'branch' => avonezBranchPayload(),
+            ],
+        ],
+        [
+            [
+                'id' => 29,
+                'user_id' => 6,
+                'organization_id' => 6,
+                'branch_id' => 6,
+                'designation' => 'Owner',
+                'is_organization_admin' => true,
+                'organization' => avonezOrganizationPayload(),
+                'branch' => avonezBranchPayload(),
+            ],
+        ],
+    ]);
+
+    completeAvonezLogin($this);
+
+    expect(OrganizationUser::query()->where('user_id', $other->id)->count())->toBe(1);
+
+    completeAvonezLogin($this);
+
+    expect(OrganizationUser::query()->where('user_id', $other->id)->count())->toBe(1);
 });
